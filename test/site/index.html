@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+    <head>
+        <script src="app.js"></script>
+        <link rel="icon" href="a.png" />
+    </head>
+    <body>
+        <div id="wrap" style="position: relative; width: 256px; height: 256px">
+            <img id="same" src="a.png" width="256" height="256" />
+            <div id="overlay" style="position: absolute; inset: 0"></div>
+        </div>
+        <img
+            id="cross"
+            src="http://127.0.0.1:8082/b.png"
+            width="200"
+            height="200"
+        />
+        <video id="vid" muted loop width="320" height="240"></video>
+        <script>
+            // make a same-origin webm with MediaRecorder so no ffmpeg is needed
+            const c = document.createElement("canvas");
+            c.width = 320;
+            c.height = 240;
+            const x = c.getContext("2d");
+            let t = 0;
+            const iv = setInterval(() => {
+                x.fillStyle = `hsl(${(t++ * 10) % 360},60%,50%)`;
+                x.fillRect(0, 0, 320, 240);
+            }, 40);
+            const r = new MediaRecorder(c.captureStream(25), {
+                mimeType: "video/webm",
+            });
+            const ch = [];
+            r.ondataavailable = (e) => ch.push(e.data);
+            r.onstop = () => {
+                clearInterval(iv);
+                const v = document.getElementById("vid");
+                v.src = URL.createObjectURL(
+                    new Blob(ch, { type: "video/webm" })
+                );
+                window.vidLoads = 0;
+                v.addEventListener("loadstart", () => window.vidLoads++);
+                v.play();
+            };
+            r.start();
+            setTimeout(() => r.stop(), 1500);
+        </script>
+    </body>
+</html>

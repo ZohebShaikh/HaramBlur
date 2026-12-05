@@ -1,6 +1,13 @@
-// import { STATUSES } from "./observers";
-
 import { STATUSES } from "../constants.js";
+
+// Per-element state lives here, never in the DOM: writing data-* attributes
+// breaks hydration/morphing on React, Next, Turbo and Livewire sites (#235, #205, #147).
+const state = new WeakMap();
+const meta = (node) => {
+    let m = state.get(node);
+    if (!m) state.set(node, (m = {}));
+    return m;
+};
 
 const MAX_IMG_HEIGHT = 300;
 const MAX_IMG_WIDTH = 400;
@@ -10,44 +17,52 @@ const MIN_IMG_HEIGHT = 32;
 const MAX_VIDEO_WIDTH = 1920 / 4.5;
 const MAX_VIDEO_HEIGHT = 1080 / 4.5;
 
-const loadImage = async (imgSrc, imgWidth, imgHeight) => {
-    // let { newWidth, newHeight } = calcResize(imgWidth, imgHeight);
-    // TODO: use the newWidth and newHeight to resize the image (for some reason it's a lot slower when I do that)
-    const img = new Image(224, 224);
-    return await new Promise((resolve, reject) => {
-        img.setAttribute("crossorigin", "anonymous");
-
-        img.onload = () => {
-            resolve(img);
-        };
-
-        img.onerror = (e) => {
-            reject(e);
-        };
-
-        try {
-            img.src = imgSrc;
-        } catch (e) {
-            reject(e);
-        }
-    });
+// Runs in the offscreen document. fetch() from the extension origin isn't bound
+// by the site's CORS headers (host_permissions), so far fewer images fail and slip through unblurred.
+const loadImage = async (imgSrc) => {
+    try {
+        const res = await fetch(imgSrc, { credentials: "include" });
+        if (!res.ok) throw new Error(res.status);
+        const bmp = await createImageBitmap(await res.blob());
+        const { newWidth, newHeight } = calcResize(bmp.width, bmp.height);
+        if (newWidth === bmp.width && newHeight === bmp.height) return bmp;
+        const small = await createImageBitmap(bmp, {
+            resizeWidth: Math.round(newWidth),
+            resizeHeight: Math.round(newHeight),
+            resizeQuality: "high",
+        });
+        bmp.close();
+        return small;
+    } catch {
+        return loadImageElement(imgSrc); // e.g. page-origin blob: URLs
+    }
 };
+
+const loadImageElement = (imgSrc) =>
+    new Promise((resolve, reject) => {
+        const img = new Image();
+        img.setAttribute("crossorigin", "anonymous");
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = imgSrc;
+    });
 
 const loadVideo = async (video) => {
     // TODO: check if video is too small resolve false
 
     return await new Promise((resolve, reject) => {
-        video.setAttribute("crossorigin", "anonymous");
         if (video.readyState >= 3 && video.videoHeight) {
             resolve(true);
         }
-        video.onloadeddata = () => {
-            video.videoHeight ? resolve(true) : reject();
-        };
-        video.onerror = (e) => {
-            // console.error("Failed to load video", video);
-            reject("Failed to load video", video);
-        };
+        // addEventListener, not on*: don't clobber the page's own handlers
+        video.addEventListener(
+            "loadeddata",
+            () => (video.videoHeight ? resolve(true) : reject()),
+            { once: true }
+        );
+        video.addEventListener("error", () => reject("Failed to load video"), {
+            once: true,
+        });
     });
 };
 
@@ -85,16 +100,6 @@ const calcResize = (width, height, type = "image") => {
     return { newWidth, newHeight };
 };
 
-const hasBeenProcessed = (element) => {
-    if (!element) throw new Error("No element provided");
-    if (
-        element.dataset.HBstatus &&
-        element.dataset.HBstatus >= STATUSES.PROCESSING
-    )
-        return true;
-    return false;
-};
-
 const processNode = (node, callBack) => {
     // if the node has any images or videos as children, add them to the array
     const imgs = node?.getElementsByTagName?.("img") ?? [];
@@ -123,14 +128,6 @@ const processNode = (node, callBack) => {
     }
 };
 
-const resetElement = (element) => {
-    // remove crossOrigin attribute
-    element.removeAttribute("crossOrigin");
-    // remove blur class
-    element.classList.remove("hb-blur-temp");
-    element.classList.remove("hb-blur");
-};
-
 const emitEvent = (eventName, detail = "") => {
     const event = new CustomEvent(eventName, { detail });
     document.dispatchEvent(event);
@@ -142,13 +139,6 @@ const listenToEvent = (eventName, callBack) => {
 
 const now = () => {
     return performance?.now?.() || Date.now();
-};
-
-const timeTaken = (fnToRun) => {
-    const beforeRun = now();
-    fnToRun();
-    const afterRun = now();
-    return afterRun - beforeRun;
 };
 
 const getCanvas = (width, height, offscreen = true) => {
@@ -195,12 +185,12 @@ const canvToBlob = (canv, options) => {
 };
 
 const disableVideo = (video) => {
-    video.dataset.HBstatus = STATUSES.DISABLED;
+    meta(video).status = STATUSES.DISABLED;
     video.classList.remove("hb-blur");
 };
 
 const enableVideo = (video) => {
-    video.dataset.HBstatus = STATUSES.PROCESSING;
+    meta(video).status = STATUSES.PROCESSING;
 };
 
 function updateBGvideoStatus(videosInProcess) {
@@ -208,7 +198,7 @@ function updateBGvideoStatus(videosInProcess) {
     const disabledVideos =
         videosInProcess.filter(
             (video) =>
-                video.dataset.HBstatus === STATUSES.DISABLED &&
+                meta(video).status === STATUSES.DISABLED &&
                 !video.paused &&
                 video.currentTime > 0
         ) ?? [];
@@ -240,16 +230,14 @@ const cancelIdleCB =
     };
 
 export {
+    meta,
     loadImage,
     loadVideo,
     calcResize,
-    hasBeenProcessed,
     processNode,
     emitEvent,
     listenToEvent,
     now,
-    timeTaken,
-    resetElement,
     isImageTooSmall,
     getCanvas,
     disableVideo,

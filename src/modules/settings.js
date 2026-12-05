@@ -79,8 +79,9 @@ class Settings {
         return this._settings.gray;
     }
 
-    getWhitelist() {
-        return this._settings.whitelist;
+    // the popup stores location.hostname as-is (e.g. "www.youtube.com")
+    isWhitelisted() {
+        return !!this._settings.whitelist?.includes(window.location.hostname);
     }
 
     getSettings() {
@@ -92,14 +93,7 @@ class Settings {
     }
 
     toggleOnOffStatus() {
-        if (
-            !this._settings.whitelist?.includes(
-                window.location.hostname?.split("www.")?.[1] ??
-                    window.location.hostname
-            )
-        ) {
-            emitEvent("toggleOnOffStatus", this);
-        }
+        if (!this.isWhitelisted()) emitEvent("toggleOnOffStatus", this);
     }
 
     listenForChanges() {
@@ -108,7 +102,8 @@ class Settings {
                 if (request.type === "updateSettings") {
                     this.updateSettings(request.newSetting);
                 }
-                return true;
+                // no `return true`: we never respond, and holding the channel
+                // open made other senders' callbacks get `undefined`
             }
         );
     }
@@ -143,6 +138,10 @@ class Settings {
                 break;
             case "gray":
                 emitEvent("changeGray", this);
+                break;
+            case "unblurImages":
+            case "unblurVideos":
+                emitEvent("changeStyle", this);
                 break;
         }
     }

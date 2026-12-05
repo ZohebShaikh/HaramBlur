@@ -1,86 +1,107 @@
 // style.js
 // This module exports the style sheet and blur effect functions
 
-import { emitEvent, listenToEvent } from "./helpers.js";
+import { listenToEvent } from "./helpers.js";
 
-const BLURRY_START_MODE_TIMEOUT = 7000; // TODO: make this a setting maybe?
-let hbStyleSheet, blurryStartStyleSheet, _settings;
+let sheet, _settings;
 
-const initStylesheets = ({ detail }) => {
-    _settings = detail;
-    // console.log("HB==INIT STYLESHEETS")
-    hbStyleSheet = document.createElement("style");
-    hbStyleSheet.id = "hb-stylesheet";
-    document.head.appendChild(hbStyleSheet);
+// adoptedStyleSheets: no <style> node in <head>, so Turbo/SPA head merges can't
+// remove it and hydration never sees it (#235, #205). Falls back to a <style>.
+const getSheet = () => {
+    if (sheet) return sheet;
+    try {
+        sheet = new CSSStyleSheet();
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    } catch {
+        const el = document.createElement("style");
+        (document.head || document.documentElement).appendChild(el);
+        sheet = { replaceSync: (css) => (el.textContent = css) };
+    }
+    return sheet;
 };
 
 const setStyle = ({ detail: settings }) => {
     _settings = settings;
-    // console.log("HB==SET STYLE")
-    if (!hbStyleSheet) {
-        initStylesheets();
-    }
     if (!_settings.shouldDetect()) {
-        hbStyleSheet.innerHTML = "";
+        getSheet().replaceSync("");
+        setHoverTracking(false);
         return;
     }
-    const shouldBlurImages = _settings.shouldBlurImages();
-    const shouldBlurVideos = _settings.shouldBlurVideos();
-    const shouldUnblurImagesOnHover = _settings.shouldUnblurImages();
-    const shouldUnblurVideosOnHover = _settings.shouldUnblurVideos();
+    const gray = _settings.isGray();
+    const blur = `blur(${_settings.getBlurAmount()}px) ${gray ? "grayscale(100%)" : ""}`;
+    const unblur = `blur(0px) ${gray ? "grayscale(0%)" : ""}`;
 
-    let blurSelectors = [];
-    if (shouldBlurImages) blurSelectors.push("img" + ".hb-blur");
-    if (shouldBlurVideos) blurSelectors.push("video" + ".hb-blur");
-    blurSelectors = blurSelectors.join(", ");
+    const blurSelectors = [];
+    if (_settings.shouldBlurImages()) blurSelectors.push("img.hb-blur");
+    if (_settings.shouldBlurVideos()) blurSelectors.push("video.hb-blur");
 
-    let unblurSelectors = [];
-    if (shouldUnblurImagesOnHover)
-        unblurSelectors.push("img" + ".hb-blur:hover");
-    if (shouldUnblurVideosOnHover)
-        unblurSelectors.push("video" + ".hb-blur:hover");
-    unblurSelectors = unblurSelectors.join(", ");
-    hbStyleSheet.innerHTML = `
-    ${blurSelectors} {
-      filter: blur(${_settings.getBlurAmount()}px) ${
-          _settings.isGray() ? "grayscale(100%)" : ""
-      } !important;
-      transition: filter 0.1s ease !important;
-      opacity: unset !important;
-    }
-	
-  `;
-    if (unblurSelectors) {
-        hbStyleSheet.innerHTML += `
-		${unblurSelectors} {
-			filter: blur(0px) ${_settings.isGray() ? "grayscale(0%)" : ""} !important;
-			transition: filter 0.5s ease !important;
-			transition-delay: 1s !important;
-		  }
-	`;
-    }
+    // .hb-hover is set by the pointer tracker below: plain :hover never fires
+    // when the site puts an overlay on top of the media (#132, #222)
+    const unblurSelectors = [];
+    if (_settings.shouldUnblurImages())
+        unblurSelectors.push(
+            "img.hb-blur.hb-hover",
+            "img.hb-blur-temp.hb-hover"
+        );
+    if (_settings.shouldUnblurVideos())
+        unblurSelectors.push(
+            "video.hb-blur.hb-hover",
+            "video.hb-blur-temp.hb-hover"
+        );
 
-    hbStyleSheet.innerHTML += `
-	.hb-blur-temp { 
-		animation: hb-blur-temp ${BLURRY_START_MODE_TIMEOUT}ms ease-in-out forwards !important;
-	}
-
-	#hb-in-canvas {
-		display: none !important;
-		visibility: hidden !important;
-	}
-
-	@keyframes hb-blur-temp {
-		0% { filter: blur(${_settings.getBlurAmount()}px) ${
-            _settings.isGray() ? "grayscale(100%)" : ""
-        }; }
-		95% { filter: blur(${_settings.getBlurAmount()}px) ${
-            _settings.isGray() ? "grayscale(100%)" : ""
-        }; }
-		100% { filter: blur(0px) ${_settings.isGray() ? "grayscale(0%)" : ""}; }
-	}
-  `;
+    let css = "";
+    if (blurSelectors.length)
+        css += `${blurSelectors.join(", ")} {
+            filter: ${blur} !important;
+            transition: filter 0.1s ease !important;
+            opacity: unset !important;
+        }`;
+    // pre-blur ("blur media on load"): stays on until a verdict arrives,
+    // instead of the old 7s animation that unblurred by itself (#67, #111, #174)
+    css += `.hb-blur-temp { filter: ${blur} !important; }`;
+    if (unblurSelectors.length)
+        css += `${unblurSelectors.join(", ")} {
+            filter: ${unblur} !important;
+            transition: filter 0.5s ease !important;
+            transition-delay: 1s !important;
+        }`;
+    getSheet().replaceSync(css);
+    setHoverTracking(unblurSelectors.length > 0);
 };
+
+let hovered, pending, tracking;
+const onPointerMove = (e) => {
+    if (pending) return;
+    pending = requestAnimationFrame(() => {
+        pending = null;
+        const target = document
+            .elementsFromPoint(e.clientX, e.clientY)
+            .find(
+                (el) =>
+                    (el.tagName === "IMG" || el.tagName === "VIDEO") &&
+                    (el.classList.contains("hb-blur") ||
+                        el.classList.contains("hb-blur-temp"))
+            );
+        if (target === hovered) return;
+        hovered?.classList.remove("hb-hover");
+        target?.classList.add("hb-hover");
+        hovered = target;
+    });
+};
+const setHoverTracking = (on) => {
+    if (on === !!tracking) return;
+    tracking = on;
+    if (on)
+        document.addEventListener("pointermove", onPointerMove, {
+            passive: true,
+        });
+    else {
+        document.removeEventListener("pointermove", onPointerMove);
+        hovered?.classList.remove("hb-hover");
+        hovered = null;
+    }
+};
+
 const applyBlurryStart = (node) => {
     if (_settings?.isBlurryStartMode()) {
         node.classList.add("hb-blur-temp");
@@ -92,10 +113,11 @@ const removeBlurryStart = (node) => {
 };
 
 const attachStyleListener = () => {
-    listenToEvent("settingsLoaded", initStylesheets);
+    listenToEvent("settingsLoaded", ({ detail }) => (_settings = detail));
     listenToEvent("toggleOnOffStatus", setStyle);
     listenToEvent("changeBlurAmount", setStyle);
     listenToEvent("changeGray", setStyle);
+    listenToEvent("changeStyle", setStyle);
 };
 
 export { attachStyleListener, applyBlurryStart, removeBlurryStart };

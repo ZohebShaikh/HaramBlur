@@ -4,6 +4,7 @@
     "description": "Protect your privacy and uphold Islamic values by auto detecting & blurring images and videos of unwanted or impermissible content.",
     "version": "0.2.6",
     "permissions": ["storage", "offscreen", "contextMenus"],
+    "host_permissions": ["<all_urls>"],
     "author": "md.alganzory@gmail.com",
     "action": {
         "default_title": "HaramBlur",

@@ -2,9 +2,9 @@ import {
     calcResize,
     loadVideo,
     getCanvas,
-    emitEvent,
     requestIdleCB,
     canvToBlob,
+    meta,
 } from "./helpers";
 import { removeBlurryStart } from "./style";
 import { STATUSES } from "../constants.js";
@@ -30,17 +30,14 @@ const RESULTS = {
     ERROR: "ERROR",
 };
 
-let activeFrame = false;
-let canv, ctx;
-
 const processImage = (node, STATUSES) => {
     try {
-        node.dataset.HBstatus = STATUSES.PROCESSING;
+        meta(node).status = STATUSES.PROCESSING;
         chrome.runtime.sendMessage(
             {
                 type: "imageDetection",
                 image: {
-                    src: node.src,
+                    src: node.currentSrc || node.src, // the srcset/<picture> image actually shown (#232)
                     width: node.width || node.naturalWidth,
                     height: node.height || node.naturalHeight,
                 },
@@ -48,25 +45,25 @@ const processImage = (node, STATUSES) => {
             (response) => {
                 // console.log("HB== handleElementProcessing", response, node)
                 removeBlurryStart(node);
-                if (response.type === "error") {
+                if (response == null || response.type === "error") {
                     console.warn("HB==Error while processing image", response);
-                    node.dataset.HBstatus = STATUSES.ERROR;
+                    meta(node).status = STATUSES.ERROR;
                     return;
                 }
                 if (response === "face" || response === "nsfw") {
-                    node.dataset.HBstatus = STATUSES.PROCESSED;
+                    meta(node).status = STATUSES.PROCESSED;
                     node.classList.add("hb-blur");
-                    node.dataset.HBresult = response;
+                    meta(node).result = response;
                 } else if (response == false) {
-                    node.dataset.HBstatus = STATUSES.PROCESSED;
+                    meta(node).status = STATUSES.PROCESSED;
                     node.classList.remove("hb-blur");
-                    delete node.dataset.HBresult;
+                    delete meta(node).result;
                 } else {
                     console.warn(
                         "HB==Unknown response from processing image",
                         response
                     );
-                    node.dataset.HBstatus = STATUSES.ERROR;
+                    meta(node).status = STATUSES.ERROR;
                 }
             }
         );
@@ -75,166 +72,120 @@ const processImage = (node, STATUSES) => {
     }
 };
 
-const processFrame = async (video, { width, height }) => {
-    if (!video || video.ended) {
-        return;
-    }
-    return new Promise(async (resolve, reject) => {
-        try {
-            ctx.drawImage(video, 0, 0, width, height);
+// A cross-origin video without CORS can't be read. We no longer set crossorigin
+// (it reloads the video and breaks players), so such videos can't be analysed:
+// keep them blurred. The user can still unblur via the right-click toggle.
+const BLUR_UNREADABLE_VIDEOS = true;
+const MAX_ERRORS = 10;
 
-            const blob = await canvToBlob(canv, {
-                type: "image/jpeg",
-                quality: 0.6,
-            });
-            let data = URL.createObjectURL(blob);
-            chrome.runtime.sendMessage(
-                {
-                    type: "videoDetection",
-                    frame: {
-                        data: data,
-                        timestamp: video.currentTime,
-                    },
-                },
-                (response) => {
-                    // revoke the object url to free up memory
-                    URL.revokeObjectURL(data);
-                    resolve(response);
-                }
-            );
-        } catch (e) {
-            reject(e);
-        }
-    });
-};
-
-const videoDetectionLoop = async (video, { width, height }) => {
-    // get the current timestamp
-    const currTime = performance.now();
-
-    if (!video?.HBprevTime) {
-        video.HBprevTime = currTime;
-    }
-
-    // calculate the time difference
-    const diffTime = currTime - video.HBprevTime;
-
-    if (video.dataset.HBstatus === STATUSES.DISABLED) {
-        video.classList.remove("hb-blur");
-    }
-    if (
-        !video.ended &&
-        !video.paused &&
-        video.dataset.HBstatus !== STATUSES.DISABLED
-    ) {
-        try {
-            if (diffTime >= FRAME_RATE) {
-                // store the current timestamp
-                video.HBprevTime = currTime;
-
-                if (!activeFrame) {
-                    activeFrame = true;
-                    processFrame(video, { width, height })
-                        .then(({ result, timestamp }) => {
-                            if (result === "error") {
-                                throw new Error("HB==Error from processFrame");
-                            }
-
-                            // if frame was skipped, don't process it
-                            if (result === "skipped") {
-                                // console.log( "skipped frame");
-                                return;
-                            }
-
-                            // if the frame is too old, don't process it
-                            if (video.currentTime - timestamp > 0.5) {
-                                // console.log("too old frame");
-                                return;
-                            }
-
-                            // process the result
-                            processVideoDetections(result, video);
-                        })
-                        .catch((error) => {
-                            throw error;
-                        })
-                        .finally(() => {
-                            activeFrame = false;
-                        });
-                }
-            }
-        } catch (error) {
-            console.log("HB==Video detection loop error", error, video);
-            video.dataset.HBerrored =
-                parseInt(video.dataset.HBerrored ?? 0) + 1;
-        }
-    }
-
-    if (video.dataset.HBerrored > 10) {
-        // remove onplay listener
-        video.onplay = null;
-        cancelAnimationFrame(video.HBrafId);
-        video.removeAttribute("crossorigin");
-        return;
-    }
-    if (!video.paused) {
-        video.HBrafId = requestAnimationFrame(() =>
-            videoDetectionLoop(video, { width, height })
-        );
-    } else {
-        video.onplay = () => {
-            video.HBrafId = requestAnimationFrame(() =>
-                videoDetectionLoop(video, { width, height })
-            );
-        };
-    }
-};
-const processVideo = async (node) => {
+const processFrame = async (video, m) => {
+    m.ctx.drawImage(video, 0, 0, m.canv.width, m.canv.height);
+    // throws SecurityError if the canvas is tainted by a cross-origin video
+    const blob = await canvToBlob(m.canv, { type: "image/jpeg", quality: 0.6 });
+    const data = URL.createObjectURL(blob);
+    const timestamp = video.currentTime;
     try {
-        node.dataset.HBstatus = STATUSES.LOADING;
+        return await chrome.runtime.sendMessage({
+            type: "videoDetection",
+            frame: { data, timestamp },
+        });
+    } finally {
+        URL.revokeObjectURL(data);
+    }
+};
+
+const stopVideo = (video, m) => {
+    cancelAnimationFrame(m.rafId);
+    m.stopped = true;
+    m.running = false;
+};
+
+const videoDetectionLoop = (video) => {
+    const m = meta(video);
+    if (m.stopped) return;
+    if (video.paused || video.ended) {
+        // resume when playback resumes, without clobbering the page's onplay
+        video.addEventListener(
+            "play",
+            () =>
+                (m.rafId = requestAnimationFrame(() =>
+                    videoDetectionLoop(video)
+                )),
+            { once: true }
+        );
+        return;
+    }
+    m.rafId = requestAnimationFrame(() => videoDetectionLoop(video));
+
+    if (m.status === STATUSES.DISABLED) {
+        video.classList.remove("hb-blur");
+        return;
+    }
+    const now = performance.now();
+    if (m.busy || now - (m.prevTime ?? 0) < FRAME_RATE) return;
+    m.prevTime = now;
+    m.busy = true; // per video, so one video no longer starves the others
+
+    processFrame(video, m)
+        .then((response) => {
+            const { result, timestamp } = response ?? {};
+            if (result === "error" || !response)
+                throw new Error("offscreen error");
+            if (result === "skipped") return;
+            if (video.currentTime - timestamp > 0.5) return; // stale frame
+            removeBlurryStart(video); // keep the pre-blur until the first real verdict
+            processVideoDetections(result, video);
+        })
+        .catch((error) => {
+            if (error?.name === "SecurityError") {
+                console.log("HB== video not readable (cross-origin)", video);
+                removeBlurryStart(video);
+                if (BLUR_UNREADABLE_VIDEOS) video.classList.add("hb-blur");
+                return stopVideo(video, m);
+            }
+            m.errored = (m.errored ?? 0) + 1;
+            if (m.errored > MAX_ERRORS) {
+                console.log("HB== too many video errors, giving up", error);
+                removeBlurryStart(video);
+                stopVideo(video, m);
+            }
+        })
+        .finally(() => (m.busy = false));
+};
+
+const processVideo = async (node) => {
+    const m = meta(node);
+    try {
+        m.status = STATUSES.LOADING;
         await loadVideo(node);
-        node.dataset.HBstatus = STATUSES.PROCESSING;
+        m.status = STATUSES.PROCESSING;
         const { newWidth, newHeight } = calcResize(
-            node.videoWidth ?? node.clientWidth,
-            node.videoHeight ?? node.clientHeight,
+            node.videoWidth || node.clientWidth,
+            node.videoHeight || node.clientHeight,
             "video"
         );
-        if (!canv) {
-            canv = getCanvas(newWidth, newHeight, true);
-            ctx = canv.getContext("2d", {
-                alpha: false,
-                willReadFrequently: true,
-            });
-        }
-        // set the width and height of the video
-        node.width = newWidth;
-        node.height = newHeight;
-
-        if (canv.width !== newWidth || canv.height !== newHeight) {
-            canv.width = newWidth;
-            canv.height = newHeight;
-        }
-
-        removeBlurryStart(node);
-
-        // start the video detection loop but don't block the main thread
-        requestIdleCB(() => {
-            videoDetectionLoop(node, { width: newWidth, height: newHeight });
-        });
+        // own small canvas per video; never resize the page's <video> (#155, #160, #141)
+        m.canv = getCanvas(Math.round(newWidth), Math.round(newHeight), true);
+        m.ctx = m.canv.getContext("2d", { alpha: false });
+        if (m.running) return; // loop already running (src changed)
+        m.running = true;
+        m.stopped = false;
+        requestIdleCB(() => videoDetectionLoop(node));
     } catch (e) {
         console.log("HB== processVideo error", e);
+        removeBlurryStart(node);
     }
 };
 
 const processVideoDetections = (result, video) => {
-    const prevResult = video.dataset.HBresult;
+    const prevResult = meta(video).result;
     const isPrevResultClear = prevResult === RESULTS.CLEAR || !prevResult;
     const currentPositiveCount = parseInt(video.HBpositiveCount ?? 0);
     const currentNegativeCount = parseInt(video.HBnegativeCount ?? 0);
     let shouldBlur = null;
 
     if (result === "nsfw") {
-        video.dataset.HBresult = RESULTS.NSFW;
+        meta(video).result = RESULTS.NSFW;
         video.HBpositiveCount = currentPositiveCount + !isPrevResultClear;
         video.HBnegativeCount = 0;
         // if the positive count is greater than the threshold (i.e it's not a momentary blip), add the blur
@@ -244,7 +195,7 @@ const processVideoDetections = (result, video) => {
             video.HBpositiveCount = 0;
         }
     } else if (result === "face") {
-        video.dataset.HBresult = RESULTS.FACE;
+        meta(video).result = RESULTS.FACE;
         video.HBpositiveCount = currentPositiveCount + !isPrevResultClear;
         video.HBnegativeCount = 0;
         // if the positive count is greater than the threshold (i.e it's not a momentary blip), add the blur
@@ -254,7 +205,7 @@ const processVideoDetections = (result, video) => {
             video.HBpositiveCount = 0;
         }
     } else {
-        video.dataset.HBresult = RESULTS.CLEAR;
+        meta(video).result = RESULTS.CLEAR;
         video.HBnegativeCount = currentNegativeCount + isPrevResultClear;
         video.HBpositiveCount = 0;
         // if the negative count is greater than the threshold (i.e it's not a momentary blip), remove the blur

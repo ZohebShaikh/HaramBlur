@@ -5,6 +5,7 @@ import {
     enableVideo,
     isImageTooSmall,
     listenToEvent,
+    meta,
     processNode,
     updateBGvideoStatus,
 } from "./helpers.js";
@@ -23,7 +24,7 @@ const startObserving = () => {
         characterData: false,
         subtree: true,
         attributes: true,
-        attributeFilter: ["src"],
+        attributeFilter: ["src", "srcset"],
     });
 };
 
@@ -40,7 +41,7 @@ const initMutationObserver = () => {
             } else if (mutation.type === "attributes") {
                 // if the src attribute of an image or video changes, process it
                 const node = mutation.target;
-                observeNode(node, mutation?.attributeName === "src");
+                observeNode(node, true);
             }
         });
     });
@@ -77,7 +78,7 @@ const attachObserversListener = () => {
                 .filter(
                     // filter videos that are playing, not disabled and in process
                     (video) =>
-                        video.dataset.HBstatus === STATUSES.PROCESSING &&
+                        meta(video).status === STATUSES.PROCESSING &&
                         !video.paused &&
                         video.currentTime > 0
                 )
@@ -88,7 +89,7 @@ const attachObserversListener = () => {
             videosInProcess
                 .filter(
                     (video) =>
-                        video.dataset.HBstatus === STATUSES.DISABLED &&
+                        meta(video).status === STATUSES.DISABLED &&
                         !video.paused &&
                         video.currentTime > 0
                 )
@@ -96,7 +97,6 @@ const attachObserversListener = () => {
                     enableVideo(video);
                 });
         }
-        return true;
     });
 };
 
@@ -106,19 +106,19 @@ const killObserver = () => {
 };
 
 function observeNode(node, srcAttribute) {
+    // never mark <script>/<link>/<iframe> etc. (#235)
+    if (node.tagName !== "IMG" && node.tagName !== "VIDEO") return;
     const isVideo = node.tagName === "VIDEO";
-    if (
-        !(
-            (!isVideo && (_settings ? _settings.shouldDetectImages() : true)) ||
-            (isVideo && (_settings ? _settings.shouldDetectVideos() : true))
-        )
-    )
+    if (!(
+        (!isVideo && (_settings ? _settings.shouldDetectImages() : true)) ||
+        (isVideo && (_settings ? _settings.shouldDetectVideos() : true))
+    ))
         return;
 
     let sourceChildren = //some videos have source instead of src attribute
         isVideo ? node.getElementsByTagName("source")?.length : 0;
     const conditions =
-        (srcAttribute || !node.dataset.HBstatus) && // has to have a new src attribute or no HBstatus (not processed yet)
+        (srcAttribute || !meta(node).status) && // has to have a new src attribute or no HBstatus (not processed yet)
         (node.src?.length > 0 || sourceChildren > 0) && // has to have a src attribute or source children
         (isVideo
             ? true
@@ -129,7 +129,7 @@ function observeNode(node, srcAttribute) {
     }
 
     applyBlurryStart(node);
-    node.dataset.HBstatus = STATUSES.OBSERVED;
+    meta(node).status = STATUSES.OBSERVED;
 
     if (node.src?.length || sourceChildren > 0) {
         // if there's no src attribute yet, wait for the mutation observer to catch it
@@ -141,7 +141,7 @@ function observeNode(node, srcAttribute) {
         }
     } else {
         // remove the HBstatus if the node has no src attribute
-        delete node.dataset?.HBstatus;
+        delete meta(node).status;
     }
 }
 

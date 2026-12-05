@@ -65,19 +65,6 @@ const handleVideoDetection = async (request, sender, sendResponse) => {
     frameImage.src = data;
 };
 
-const startListening = () => {
-    settings.listenForChanges();
-    chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-        if (request.type === "imageDetection") {
-            handleImageDetection(request, sender, sendResponse);
-        }
-        if (request.type === "videoDetection") {
-            handleVideoDetection(request, sender, sendResponse);
-        }
-        return true;
-    });
-};
-
 const runDetection = async (img, isVideo = false) => {
     if (!settings?.shouldDetect() || !img) return false;
     const tensor = detector.human.tf.browser.fromPixels(img);
@@ -85,7 +72,6 @@ const runDetection = async (img, isVideo = false) => {
     const nsfwResult = await detector.nsfwModelClassify(tensor);
     // console.log("offscreen nsfw result", nsfwResult);
     const strictness = settings.getStrictness() * (isVideo ? 0.75 : 1); // makes detection less strict for videos (to reduce false positives)
-    activeFrame = false;
     if (containsNsfw(nsfwResult, strictness)) {
         detector.human.tf.dispose(tensor);
         return "nsfw";
@@ -126,7 +112,21 @@ const init = async () => {
     }
 
     queue = new Queue(runDetection);
-    startListening();
 };
 
-init();
+// Listen right away and hold requests until the models are loaded; requests that
+// arrived during startup used to get no response, so those images were never checked.
+const ready = init();
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    const handler = {
+        imageDetection: handleImageDetection,
+        videoDetection: handleVideoDetection,
+    }[request.type];
+    if (!handler) return; // not ours: don't hold the channel open
+    ready.then(() =>
+        queue
+            ? handler(request, sender, sendResponse)
+            : sendResponse({ type: "error", message: "models not loaded" })
+    );
+    return true;
+});

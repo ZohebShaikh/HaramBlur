@@ -14,7 +14,7 @@ class Queue {
 
     async handleElementLoading(img, onSuccess, onError) {
         try {
-            const node = await loadImage(img.src, img.width, img.height);
+            const node = await loadImage(img.src);
             this.processNextElement(node, onSuccess, onError);
         } catch (error) {
             console.error("HB=== image failed to load", img.src);
@@ -44,7 +44,7 @@ class Queue {
             });
         } finally {
             this.activeProcessing--;
-            node.src = "";
+            node.close ? node.close() : (node.src = ""); // free ImageBitmap / <img>
             node = null;
             // if there are more images to process, process them
             if (this.detectionQueue.length) {

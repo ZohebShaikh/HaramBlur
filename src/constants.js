@@ -1,6 +1,6 @@
 export const DEFAULT_SETTINGS = {
     status: true,
-    blurryStartMode: false,
+    blurryStartMode: true, // blur first, unblur once cleared (#106, #111)
     blurAmount: 20,
     blurImages: true,
     blurVideos: true,

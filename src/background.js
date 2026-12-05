@@ -2,7 +2,7 @@
 
 const defaultSettings = {
     status: true,
-    blurryStartMode: false,
+    blurryStartMode: true, // blur first, unblur once cleared (#106, #111)
     blurAmount: 20,
     blurImages: true,
     blurVideos: true,
@@ -31,17 +31,19 @@ chrome.runtime.onInstalled.addListener(function () {
     });
 });
 
-const createOffscreenDoc = () => {
-    chrome?.offscreen
+// Only one offscreen document may exist; the service worker restarts often, so check first.
+let creating;
+const createOffscreenDoc = async () => {
+    if (await chrome.offscreen.hasDocument?.()) return;
+    creating ??= chrome.offscreen
         .createDocument({
             url: chrome.runtime.getURL("src/offscreen.html"),
             reasons: ["DOM_PARSER"],
             justification: "Process Images",
         })
-        .then((document) => {
-            console.log("offscreen document created");
-        })
-        .finally(() => {});
+        .catch((e) => console.log("HB== offscreen create failed", e))
+        .finally(() => (creating = null));
+    await creating;
 };
 
 createOffscreenDoc();
@@ -69,10 +71,10 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         });
         return true;
     } else if (request.type === "reloadExtension") {
-        // kill the offscreen document
-        chrome?.offscreen?.closeDocument();
-        // recreate the offscreen document
-        createOffscreenDoc();
+        chrome.offscreen
+            .closeDocument()
+            .catch(() => {})
+            .then(createOffscreenDoc);
     }
 });
 

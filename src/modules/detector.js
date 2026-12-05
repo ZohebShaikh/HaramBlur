@@ -3,7 +3,7 @@
 const nsfwUrl = chrome.runtime.getURL("src/assets/models/nsfwjs/model.json");
 
 const HUMAN_CONFIG = {
-    modelBasePath: "https://cdn.jsdelivr.net/npm/@vladmandic/human/models/",
+    modelBasePath: chrome.runtime.getURL("src/assets/models/human/"), // bundled: works offline (#207)
     backend: "humangl",
     // debug: true,
     cacheSensitivity: 0.9,

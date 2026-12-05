@@ -24,14 +24,7 @@ if (window.self === window.top) {
     initMutationObserver();
     Settings.init()
         .then((settings) => {
-            if (
-                settings
-                    .getWhitelist()
-                    .includes(
-                        window.location.hostname?.split("www.")?.[1] ??
-                            window.location.hostname
-                    )
-            ) {
+            if (settings.isWhitelisted()) {
                 console.log("HB==WHITELISTED SITE");
                 killObserver();
                 return;
